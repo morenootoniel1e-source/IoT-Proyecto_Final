@@ -1,82 +1,22 @@
 # SmartHome · Asistente doméstico IoT local
 
-Casa inteligente en maqueta controlada por un ESP32 con sensores reales, base de datos SQLite, interfaz web privada con login y un asistente con IA local (Ollama) que consulta datos reales y ejecuta acciones reales sobre las luces. Proyecto integrador del módulo IOT-M4, materia Teoría y Práctica de la IoT con Sistemas Embebidos, Instituto Tecnológico de Nuevo León.
+Casa inteligente en maqueta con un ESP32, sensores reales, base de datos SQLite, interfaz web privada y un asistente con IA local (Ollama) que consulta datos reales y ejecuta acciones reales sobre las luces. Se usa escribiendo o hablando desde la interfaz web y desde Telegram.
 
-## Integrantes
+**Integrantes:** Otoniel Moreno Capistran, Hector Garza García y Hector Eduardo Cavazos.
 
-- Hector Eduardo Cavazos Acosta
-- Otoniel Moreno Capistran
-- Hector Garza Garcia
+Este documento explica cómo instalar y ejecutar el proyecto en Windows, de principio a fin. El detalle de arquitectura, resultados, pruebas y optimizaciones está en el informe en PDF.
 
-## Qué hace
+## 1. Qué necesitas
 
-- Mide temperatura y humedad con un DHT11.
-- Detecta presencia en la puerta con un HC-SR04 y cuenta las entradas.
-- Controla de forma independiente la luz de 3 cuartos.
-- Guarda lecturas, eventos de la puerta, cambios de luces y acciones del asistente en SQLite.
-- Muestra todo en una interfaz web privada con login, desde donde también se controlan las luces.
-- Incluye un chatbot con IA local (Ollama) que consulta los datos reales antes de responder y ejecuta las acciones mediante herramientas controladas. Lo que no esté permitido se rechaza y queda registrado.
-
-Nada de esto depende de servicios en la nube: el modelo corre en la misma computadora que el backend.
-
-## Arquitectura
-
-```mermaid
-flowchart LR
-    DHT[DHT11 temperatura y humedad] --> ESP[ESP32]
-    HC[HC-SR04 puerta] --> ESP
-    ESP --> LUCES[Luces cuartos 1, 2 y 3]
-    ESP -- POST /api/ingest cada 2 s --> BE[Backend Flask]
-    BE -- POST /api/light, /api/alloff --> ESP
-    BE --> DB[(SQLite)]
-    BE <--> LLM[Ollama local]
-    WEB[Interfaz web privada] <--> BE
-```
-
-El ESP32 manda su estado al backend cada 2 segundos y también de inmediato cuando cambia la presencia o una luz. El backend guarda los datos y, cuando hay que actuar sobre las luces, llama al servidor web del ESP32 (puerto 80). Los dos extremos se autentican con un token compartido en el encabezado `X-Token`.
-
-Flujo de una petición al chatbot: el usuario escribe en la interfaz, el backend manda el mensaje a Ollama junto con el contexto de la casa y la lista de herramientas, el modelo pide una herramienta (por ejemplo `get_temperature` o `set_light`), el backend la ejecuta contra la base de datos o contra el ESP32, devuelve el resultado al modelo y este redacta la respuesta final. Cada herramienta usada queda en `actions_log` y cada conversación en `chat_log` con sus tiempos.
-
-## Tecnologías
-
-| Capa | Tecnología |
+| Elemento | Detalle |
 |---|---|
-| Hardware | ESP32 (esp32dev), DHT11, HC-SR04, LEDs con resistencia |
-| Firmware | C++ con Arduino framework en PlatformIO. Librerías: DHT sensor library, Adafruit Unified Sensor, ArduinoJson |
-| Backend | Python 3.11, Flask, requests, python-dotenv |
-| Base de datos | SQLite |
-| IA local | Ollama con llama3.2:3b |
-| Interfaz | HTML y JavaScript servidos por Flask |
+| Computadora | Windows 10 u 11, con Python 3.11 y unos 8 GB de espacio libre para los modelos |
+| Microcontrolador | ESP32 DevKit con DHT11, HC-SR04 y tres luces (una por cuarto) |
+| Red | Un hotspot de celular o un wifi que permita tráfico entre dispositivos. La red del plantel no sirve |
+| Software | VS Code con la extensión PlatformIO, Ollama, Git opcional |
+| Internet | Solo para la primera instalación y para Telegram. La voz y el asistente corren en local |
 
-## Estructura del repositorio
-
-```
-platformio.ini            proyecto PlatformIO del ESP32
-include/config.h          pines y parámetros del firmware
-include/secrets.h         WiFi, URL del backend y token (no se sube al repositorio)
-src/main.cpp              firmware
-backend/app.py            rutas de Flask, login y API
-backend/db.py             base de datos
-backend/devices.py        comunicación con el ESP32
-backend/tools.py          herramientas del asistente
-backend/assistant.py      lógica del chatbot con Ollama
-backend/config.py         configuración desde variables de entorno
-backend/templates/        login.html e index.html
-tools/simulador_esp32.py  simulador para probar el backend sin hardware
-```
-
-## Hardware
-
-### Componentes
-
-- ESP32 (esp32dev)
-- Sensor de temperatura y humedad DHT11
-- Sensor ultrasónico HC-SR04
-- 3 LEDs con su resistencia, uno por cuarto
-- Protoboard y cables
-- Para el ECHO del HC-SR04: divisor de voltaje con resistencias de 1 kΩ y 2 kΩ
-
-### Conexiones
+## 2. Conexiones del ESP32
 
 | Componente | Pin ESP32 |
 |---|---|
@@ -87,154 +27,190 @@ tools/simulador_esp32.py  simulador para probar el backend sin hardware
 | Luz Cuarto 2 | GPIO19 |
 | Luz Cuarto 3 | GPIO21 |
 
-Los pines se cambian en `include/config.h`. El HC-SR04 se alimenta con 5 V y su ECHO debe pasar por el divisor de voltaje antes de entrar al ESP32, que trabaja a 3.3 V. Si un cuarto usa un módulo relevador de lógica invertida, cambia su `ROOM_ON_LEVEL_x` a `LOW`.
+El HC-SR04 se alimenta con 5 V y su ECHO pasa por un divisor de voltaje antes de entrar al ESP32. Los pines se cambian en `include/config.h`. El proyecto no usa servomotores.
 
-### Detección de entradas
+## 3. Firmware del ESP32
 
-Cuando el HC-SR04 mide menos de 40 cm durante 3 lecturas seguidas (una cada 100 ms) se marca presencia y se cuenta una entrada. La presencia termina tras 6 lecturas sin objeto cercano. Hay un tiempo de espera de 3 segundos entre entradas para no contar dos veces a la misma persona. Si el backend no responde, las entradas quedan pendientes en el ESP32 y se envían después. Todos estos valores están en `include/config.h`.
+1. Abre la carpeta del proyecto en VS Code con PlatformIO.
+2. Crea el archivo `include/secrets.h` con estas cuatro líneas, usando tus datos:
 
-## Instalación
+```cpp
+#pragma once
 
-### 1. Firmware
-
-1. Abre la carpeta del proyecto en VS Code con la extensión PlatformIO.
-2. Copia `include/secrets.example.h` como `include/secrets.h` y edita el nombre y contraseña del WiFi, la IP de la computadora donde corre el backend y un token largo.
-3. Compila y sube con `pio run -t upload`.
-4. Abre el monitor con `pio device monitor`. Ahí aparece la IP que recibió el ESP32; esa IP va en `DEVICE_URL` del backend.
-
-### 2. Backend
-
+#define WIFI_SSID "nombre-de-tu-red"
+#define WIFI_PASSWORD "contraseña-de-tu-red"
+#define BACKEND_URL "http://IP-DE-TU-PC:5000/api/ingest"
+#define DEVICE_TOKEN "un-token-largo-y-propio"
 ```
+
+   `IP-DE-TU-PC` es la dirección IPv4 del adaptador Wi-Fi de la computadora (se ve con `ipconfig`). El token debe ser el mismo que pondrás en el backend.
+3. Conecta el ESP32 por USB, compila y sube con `pio run -t upload`.
+4. Abre el monitor serial con `pio device monitor` (115200). Al arrancar imprime `IP: x.x.x.x`. Esa es la IP del ESP32 y va en `DEVICE_URL` del backend.
+5. Si la IP de la computadora cambia (los hotspots reparten otra cada vez), hay que corregir `BACKEND_URL` y volver a subir el código.
+
+En el monitor, `push 200` indica que el ESP32 manda datos al backend sin problema, y `push -1` indica que no logra conectarse con la computadora (ver sección 10).
+
+## 4. Backend
+
+Desde la carpeta del proyecto:
+
+```powershell
 cd backend
 python -m venv .venv
-.venv\Scripts\activate
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-copy .env.example .env
-python app.py
 ```
 
-Edita `.env`:
+Si PowerShell bloquea el script de activación, corre antes `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned`. Sabrás que el entorno quedó activo cuando aparezca `(.venv)` al inicio de la línea. Cada vez que abras una terminal nueva hay que activarlo otra vez, y siempre se arranca desde ese entorno.
 
-| Variable | Qué es |
-|---|---|
-| `APP_PASSWORD` | contraseña de la interfaz |
-| `SECRET_KEY` | cadena larga aleatoria para las sesiones |
-| `DEVICE_TOKEN` | debe ser igual al `DEVICE_TOKEN` de `secrets.h` |
-| `DEVICE_URL` | IP del ESP32, por ejemplo `http://192.168.1.50` |
-| `OLLAMA_URL` | normalmente `http://localhost:11434` |
-| `OLLAMA_MODEL` | modelo a usar, `llama3.2:3b` por defecto |
-| `DB_PATH` | ruta de la base de datos |
-| `PORT` | puerto del backend, 5000 por defecto |
+Crea el archivo `backend/.env` con este contenido, cambiando los valores propios:
 
-La interfaz queda en `http://localhost:5000`. La base de datos se crea sola al arrancar.
-
-### 3. Ollama
-
+```dotenv
+APP_PASSWORD=contraseña-de-la-interfaz
+SECRET_KEY=cadena-larga-y-aleatoria
+DEVICE_TOKEN=el-mismo-token-de-secrets.h
+DEVICE_URL=http://IP-DEL-ESP32
+OLLAMA_URL=http://localhost:11434
+OLLAMA_MODEL=qwen2.5:3b
+OLLAMA_KEEP_ALIVE=30m
+LATENCY_PROFILE=optimized
+DB_PATH=smarthome.db
+HOST=0.0.0.0
+PORT=5000
+TELEGRAM_TOKEN=
+TELEGRAM_ALLOWED_IDS=
+STT_MODEL=base
+TTS_ENGINE=auto
+VOICE_SAMPLE=voices/voz_integrante.wav
+COQUI_TOS_AGREED=1
 ```
-ollama pull llama3.2:3b
+
+`DEVICE_URL` lleva la IP que imprime el ESP32. El archivo `.env` no se sube al repositorio porque contiene contraseñas y tokens.
+
+## 5. Ollama (asistente con IA local)
+
+```powershell
+ollama pull qwen2.5:3b
 ollama serve
 ```
 
-El modelo debe soportar herramientas (llama3.1, llama3.2, qwen2.5). Se cambia con `OLLAMA_MODEL` en `.env`.
+El modelo se cambia con `OLLAMA_MODEL`. Debe soportar herramientas (llama3.1, llama3.2 o qwen2.5). Si Ollama ya corre como servicio en Windows, `ollama serve` no hace falta. Al arrancar, el backend precarga el modelo en memoria.
 
-### Red
+## 6. Voz
 
-El ESP32 y la computadora tienen que estar en la misma red y esa red debe permitir tráfico entre dispositivos. En redes con aislamiento de clientes, como la del plantel, no funciona; hay que usar un hotspot del celular o un router propio.
+### Reconocimiento (voz a texto)
 
-## Base de datos
+Lo hace faster-whisper, que ya viene en `requirements.txt`. La primera vez descarga el modelo `base` (unos 140 MB) y después funciona sin internet. Si el mensaje del backend dice que falta faster-whisper aunque esté instalado, casi siempre se arrancó con otro Python: activa el `.venv` y vuelve a correr `python app.py`. Si la descarga se queda detenida, escribe `$env:HF_HUB_DISABLE_XET = "1"` en la misma terminal y arranca de nuevo.
 
-SQLite en `backend/smarthome.db`.
+### Síntesis (texto a voz)
 
-| Tabla | Contenido |
+El motor se elige con `TTS_ENGINE`:
+
+- `xtts`: clona la voz de un integrante con Coqui XTTS v2. Necesita la muestra `backend/voices/voz_integrante.wav` (de 10 a 30 segundos de voz limpia, un solo hablante).
+- `sapi`: voz en español de Windows. Hay que tener instalado el paquete de voz en español (por ejemplo Sabina o Raúl); si no, suena con acento extranjero porque Windows usa su voz por defecto.
+- `auto` (por defecto): usa `xtts` si están la librería y la muestra, y si no `sapi`.
+
+Para activar `xtts`, con el `.venv` activo:
+
+```powershell
+pip install coqui-tts six
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+pip install "coqui-tts[codec]"
+pip install "transformers>=4.57,<5"
+winget install Gyan.FFmpeg.Shared
+```
+
+Notas importantes, aprendidas durante la instalación:
+
+- Se usa `coqui-tts` y no `TTS`, porque `TTS` obliga a instalar el compilador de C++ de Microsoft.
+- Se instala `torch` para procesador (CPU). Con una tarjeta AMD no hay aceleración en Windows.
+- `transformers` debe quedar en la serie 4. La versión 5 produce el error `'NoneType' object has no attribute 'get_seq_length'`.
+- FFmpeg es un programa de Windows, no un paquete de Python, y la voz clonada lo necesita para leer la muestra. Después de instalarlo hay que cerrar y abrir VS Code.
+- Si Seguridad de Windows bloquea las DLL de FFmpeg (aviso "Part of this app has been blocked"), la lectura de la muestra falla con `Could not load libtorchcodec`. En este proyecto se resolvió desactivando Smart App Control. Es una decisión de seguridad del equipo y no se puede volver a activar sin reinstalar Windows, así que como alternativa se puede usar `TTS_ENGINE=sapi`.
+- La primera carga descarga cerca de 2 GB y la terminal parece detenida, pero no lo está. Antes de arrancar escribe `$env:COQUI_TOS_AGREED = "1"` si no lo pusiste en el `.env`.
+
+La voz de un integrante solo se usa con su consentimiento por escrito (`docs/consentimiento_voz.md`). La muestra no se sube al repositorio.
+
+## 7. Telegram
+
+1. En Telegram habla con @BotFather, crea un bot con `/newbot` y copia el token.
+2. Pon el token en `TELEGRAM_TOKEN` del `.env` y reinicia el backend.
+3. Escríbele cualquier mensaje al bot: responde con tu ID de Telegram.
+4. Pon ese ID en `TELEGRAM_ALLOWED_IDS` (varios separados por coma, sin espacios) y reinicia.
+
+Solo los IDs de la lista pueden usar el asistente. El resto recibe un rechazo y el intento queda en `actions_log`. El bot acepta texto y notas de voz, funciona por sondeo y no necesita abrir puertos, solo internet en la computadora. Solo debe haber una copia del backend corriendo, porque Telegram no deja que dos programas lean los mensajes del mismo bot.
+
+## 8. Ejecutar el sistema
+
+Orden recomendado:
+
+1. Enciende el hotspot y conecta la computadora a él.
+2. Enciende el ESP32 y revisa en el monitor serial que imprima su IP.
+3. Abre una terminal en VS Code, entra a `backend`, activa el `.venv` y arranca:
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+python app.py
+```
+
+4. Abre `http://localhost:5000` e inicia sesión con `APP_PASSWORD`. El micrófono del navegador solo funciona en `localhost` o con HTTPS.
+5. Desde otro dispositivo de la misma red se entra con `http://IP-DE-TU-PC:5000`.
+
+Si el indicador de arriba dice **ESP32 en línea**, el ESP32 está mandando datos al backend. Si dice **ESP32 desconectado**, pasaron más de 15 segundos sin recibir datos.
+
+Para apagar todo, presiona Ctrl+C en la terminal del backend.
+
+## 9. Probar que funciona
+
+Preguntas para el asistente, escritas o habladas: "¿qué temperatura hay?", "¿hay alguien en la puerta?", "¿cuántas personas han entrado?", "prende el cuarto 2", "¿qué luces están prendidas?", "apaga todas las luces" y "abre la cerradura" (esta última debe ser rechazada).
+
+Para probar el backend sin hardware existe `tools/simulador_esp32.py`, pensado solo para desarrollo. Para medir la latencia con el backend y Ollama corriendo:
+
+```powershell
+python tools/benchmark_latencia.py --runs 3
+```
+
+El script ejecuta 11 consultas en el perfil `baseline` (antes) y en el perfil `optimized` (después) y guarda `docs/latencia_resultados.md` y `docs/latencia_resultados.csv`.
+
+## 10. Problemas frecuentes
+
+| Síntoma | Causa y solución |
 |---|---|
-| `readings` | temperatura y humedad con fecha (una lectura cada 10 s) |
-| `door_events` | `presence_start`, `presence_end` y `entry` con la distancia medida |
-| `lights` | estado actual de cada cuarto |
-| `light_events` | cada cambio de luz y quién lo originó (web, chat o dispositivo) |
-| `device_state` | último contacto del ESP32, presencia, distancia y señal WiFi |
-| `actions_log` | cada herramienta usada por el asistente o la interfaz, si fue permitida y si funcionó |
-| `chat_log` | mensaje, respuesta, herramientas usadas y tiempos (`llm_ms`, `total_ms`) |
+| `No module named 'flask'` | Se arrancó con otro Python. Activa el `.venv` dentro de `backend` y vuelve a correr |
+| `STT no disponible: falta instalar faster-whisper` | Mismo caso: Python equivocado. También puede ser una DLL que no carga; prueba `python -c "from faster_whisper import WhisperModel"` |
+| La descarga de un modelo se queda detenida | Escribe `$env:HF_HUB_DISABLE_XET = "1"` y arranca de nuevo |
+| La voz tiene acento extranjero | Está usando la voz de Windows en inglés. Instala el paquete de voz en español o usa `xtts` |
+| `Could not load libtorchcodec` | Falta FFmpeg, o Windows bloquea sus DLL. Ver sección 6 |
+| `ESP32 desconectado` y `no hay conexión con el ESP32` | `DEVICE_URL` tiene una IP vieja, o la computadora y el ESP32 no están en la misma red. Verifica con `ping` a la IP del ESP32 |
+| En el monitor serial sale `push -1` | El ESP32 no llega a la computadora. Revisa que `BACKEND_URL` tenga la IP actual y que el backend esté corriendo |
+| `push -1` aunque todo parece bien | El firewall bloquea el puerto 5000. En PowerShell como administrador: `New-NetFirewallRule -DisplayName "SmartHome 5000" -Direction Inbound -Protocol TCP -LocalPort 5000 -Action Allow -Profile Any`. Si hay un antivirus con firewall propio, permite también ahí el puerto 5000 |
+| `temp=nan` o `dist=-1.0` | El DHT11 o el HC-SR04 no están leyendo: revisa el cableado y la alimentación |
+| El bot de Telegram contesta "Tu ID de Telegram es..." | `TELEGRAM_ALLOWED_IDS` está vacío. Agrega tu ID y reinicia |
+| `Failed to resolve api.telegram.org` | La computadora perdió internet un momento (común en hotspots). El bot reintenta solo |
 
-## API
-
-| Ruta | Método | Acceso | Función |
-|---|---|---|---|
-| `/login`, `/logout` | GET, POST | público | inicio y cierre de sesión |
-| `/` | GET | sesión | interfaz |
-| `/api/ingest` | POST | token del dispositivo | el ESP32 envía su estado |
-| `/api/state` | GET | sesión | estado general para la interfaz |
-| `/api/readings` | GET | sesión | últimas lecturas de temperatura y humedad |
-| `/api/light` | POST | sesión | enciende o apaga un cuarto |
-| `/api/alloff` | POST | sesión | apaga todas las luces |
-| `/api/chat` | POST | sesión | mensaje al asistente |
-
-El ESP32 expone `/api/status` (GET), `/api/light` (POST) y `/api/alloff` (POST), todos protegidos con el token.
-
-## Herramientas del asistente
-
-| Herramienta | Qué hace |
-|---|---|
-| `get_temperature` | última temperatura y humedad medidas |
-| `get_door_status` | si hay alguien frente a la puerta |
-| `get_entry_count` | entradas totales y del día |
-| `get_lights` | estado real de las luces |
-| `set_light` | enciende o apaga un cuarto (1 a 3) |
-| `turn_off_all` | apaga todas las luces |
-
-Cualquier otra herramienta o argumento inválido se rechaza y queda registrado con `allowed = 0`. Si el ESP32 está desconectado, las consultas devuelven error en lugar de datos viejos.
-
-## Seguridad
-
-- La interfaz y la API requieren login con contraseña.
-- La comunicación entre el ESP32 y el backend usa un token compartido, comparado en tiempo constante.
-- Las credenciales viven en `include/secrets.h` y `backend/.env`, que están en `.gitignore`. En el repositorio solo hay archivos de ejemplo.
-- El asistente solo puede usar las 6 herramientas de la lista.
-
-## Pruebas
-
-Preguntas para el asistente: "¿qué temperatura hay?", "¿hay alguien en la puerta?", "¿cuántas personas han entrado?", "prende el cuarto 2", "¿qué luces están prendidas?", "apaga todo" y "abre la cerradura" (debe rechazarla).
-
-Para revisar los tiempos del chat:
+## 11. Estructura del proyecto
 
 ```
-sqlite3 backend/smarthome.db "SELECT user_message, tools_used, llm_ms, total_ms FROM chat_log ORDER BY id DESC LIMIT 10;"
+platformio.ini               proyecto PlatformIO del ESP32
+include/config.h             pines y parámetros del firmware
+include/secrets.h            WiFi, URL del backend y token (no se sube al repositorio)
+src/main.cpp                 firmware
+backend/app.py               servidor Flask, interfaz y API
+backend/assistant.py         conexión con Ollama y perfiles de latencia
+backend/intents.py           ruta directa para órdenes frecuentes
+backend/tools.py             herramientas que ejecuta el asistente
+backend/devices.py           comunicación con el ESP32
+backend/voice.py             reconocimiento de voz y síntesis de voz
+backend/telegram_bot.py      bot de Telegram
+backend/db.py                base de datos
+tools/benchmark_latencia.py  mide la latencia antes y después de optimizar
+tools/simulador_esp32.py     simulador para pruebas sin hardware
+docs/                        consentimiento de voz y resultados de latencia
 ```
 
-Para probar el backend sin hardware (solo desarrollo, no sustituye la demostración con sensores reales):
+## 12. Seguridad
 
-```
-set DEVICE_TOKEN=dev-token
-set DEVICE_URL=http://127.0.0.1:5001
-python tools/simulador_esp32.py
-```
-
-## Estado de requisitos (Avance 1)
-
-| Requisito | Estado |
-|---|---|
-| Diagrama de arquitectura | listo |
-| Lectura de temperatura | listo |
-| Detección de proximidad y conteo de entradas | listo |
-| Control físico de habitaciones | las 3 implementadas |
-| Persistencia en base de datos | lista |
-| Interfaz privada | primera versión con login |
-| Chatbot con datos y acciones reales | primera versión con Ollama, falta validar con el modelo instalado |
-| Telegram o WhatsApp, voz, optimización de latencia | pendiente (Avance 2) |
-
-## Problemas conocidos
-
-- La red del plantel bloquea el tráfico entre dispositivos; se necesita hotspot o router propio.
-- El DHT11 mide en pasos de 1 °C y su humedad tiene poca resolución.
-- El chatbot responde con error si el modelo de Ollama no está descargado.
-
-## Pendientes
-
-- Validar el chatbot con `llama3.2:3b` y medir la latencia con `chat_log`.
-- Canal de Telegram o WhatsApp.
-- Reconocimiento de voz y respuesta por voz.
-- Optimización de latencia con comparación antes y después.
-- Pruebas largas de la maqueta completa.
-
-## Capturas y video
-
-Las capturas están en la carpeta `docs/` del repositorio y el video de demostración del Avance 1 está en el enlace de la entrega.
+- `backend/.env` e `include/secrets.h` contienen contraseñas y tokens: no se suben al repositorio ni se comparten en capturas.
+- Si un token del bot de Telegram se expone, se revoca con `/revoke` en @BotFather y se pone el nuevo en el `.env`.
+- Las acciones del asistente están limitadas a seis herramientas. Cualquier otra se rechaza y queda registrada con `allowed = 0`.
